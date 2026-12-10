@@ -9,7 +9,7 @@ load_dotenv()
 
 class Settings:
     def __init__(self) -> None:
-        self.app_name: str = os.getenv("APP_NAME", "To-Do API")
+        self.app_name: str = os.getenv("APP_NAME", "To-Done API")
         self.environment: str = os.getenv("ENVIRONMENT", "development")
         self.database_url: str = self._normalize_database_url(
             os.getenv("DATABASE_URL", "sqlite:///./discipline.db")

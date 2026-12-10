@@ -8,7 +8,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: APP_NAME
-        value: To-Do API
+        value: To-Done API
       - key: ENVIRONMENT
         value: production
       - key: PYTHON_VERSION

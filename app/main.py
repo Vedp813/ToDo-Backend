@@ -28,7 +28,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
-    description="To-Do — Offline-first visual habit tracker backend with JWT auth & cloud sync.",
+    description="To-Done — Offline-first visual habit tracker backend with JWT auth & cloud sync.",
     lifespan=lifespan,
 )
 
