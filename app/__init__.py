@@ -1,0 +1,1 @@
+"""HabitGrid FastAPI backend package."""
