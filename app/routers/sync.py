@@ -37,16 +37,30 @@ def sync_data(
         .where(Habit.user_id == current_user.id)
     ).all()
     habits_by_id: dict[str, Habit] = {h.id: h for h in existing_habits}
+    id_remap: dict[str, str] = {}
 
     merged_habits = 0
     merged_entries = 0
 
     for item in payload.habits:
         incoming_updated = _as_utc(item.updated_at)
-        existing = habits_by_id.get(item.id)
+        target_id = item.id
+        existing = habits_by_id.get(target_id)
+
+        # Guard against global PK collision if user imported a JSON backup from another user/account
+        if existing is None:
+            remapped_id = f"{current_user.id[:8]}_{item.id}"[:64]
+            if remapped_id in habits_by_id:
+                target_id = remapped_id
+                existing = habits_by_id[remapped_id]
+                id_remap[item.id] = target_id
+            elif db.get(Habit, target_id) is not None:
+                target_id = remapped_id
+                id_remap[item.id] = target_id
+
         if existing is None:
             new_habit = Habit(
-                id=item.id,
+                id=target_id,
                 user_id=current_user.id,
                 name=item.name.strip(),
                 description=item.description.strip(),
@@ -101,15 +115,19 @@ def sync_data(
     }
 
     for entry_item in payload.entries:
-        if entry_item.habit_id not in habits_by_id:
+        resolved_habit_id = id_remap.get(entry_item.habit_id, entry_item.habit_id)
+        if resolved_habit_id not in habits_by_id:
             continue
-        key = (entry_item.habit_id, entry_item.date)
+        key = (resolved_habit_id, entry_item.date)
         incoming_updated = _as_utc(entry_item.updated_at)
         existing_entry = entries_by_key.get(key)
         if existing_entry is None:
+            candidate_entry_id = entry_item.id or new_uuid()
+            if resolved_habit_id != entry_item.habit_id or db.get(HabitEntry, candidate_entry_id) is not None:
+                candidate_entry_id = new_uuid()
             new_entry = HabitEntry(
-                id=entry_item.id or new_uuid(),
-                habit_id=entry_item.habit_id,
+                id=candidate_entry_id,
+                habit_id=resolved_habit_id,
                 user_id=current_user.id,
                 date=entry_item.date,
                 value=entry_item.value,

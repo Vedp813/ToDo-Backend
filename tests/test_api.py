@@ -255,3 +255,103 @@ def test_offline_first_sync_last_write_wins(client: TestClient):
     assert sync3.status_code == 200
     h1_new = next(h for h in sync3.json()["habits"] if h["id"] == "local-habit-1")
     assert h1_new["name"] == "Morning 5K Run"
+
+
+def test_schedule_aware_streaks_specific_days_and_weekly():
+    from app.models import Habit, HabitEntry
+    from app.services.stats import compute_habit_stats
+
+    # Thursday 2026-12-10: Mon/Wed/Fri habit completed on Fri Dec 4, Mon Dec 7, Wed Dec 9
+    thu = date(2026, 12, 10)
+    mwf = Habit(
+        id="mwf",
+        user_id="u1",
+        name="Gym",
+        tracking_type="boolean",
+        habit_mode="build",
+        target_value=1.0,
+        frequency_type="specific_days",
+        frequency_target=3,
+        frequency_days="1,3,5",
+        created_at=datetime(2026, 12, 4, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
+    )
+    mwf.entries = [
+        HabitEntry(id="e1", habit_id="mwf", user_id="u1", date="2026-12-04", value=1.0),
+        HabitEntry(id="e2", habit_id="mwf", user_id="u1", date="2026-12-07", value=1.0),
+        HabitEntry(id="e3", habit_id="mwf", user_id="u1", date="2026-12-09", value=1.0),
+    ]
+    st_mwf = compute_habit_stats(mwf, today=thu)
+    assert st_mwf["current_streak"] == 3
+    assert st_mwf["best_streak"] == 3
+    assert st_mwf["completion_rate_30d"] == 100.0
+
+    # Weekly 3x/week habit: 3 completions last week + 1 completion so far this week = streak 4
+    wed = date(2026, 12, 9)
+    wk = Habit(
+        id="wk",
+        user_id="u1",
+        name="Run",
+        tracking_type="boolean",
+        habit_mode="build",
+        target_value=1.0,
+        frequency_type="weekly",
+        frequency_target=3,
+        frequency_days="1,2,3,4,5,6,7",
+        created_at=datetime(2026, 11, 30, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 12, 9, tzinfo=timezone.utc),
+    )
+    wk.entries = [
+        HabitEntry(id="w1", habit_id="wk", user_id="u1", date="2026-11-30", value=1.0),
+        HabitEntry(id="w2", habit_id="wk", user_id="u1", date="2026-12-02", value=1.0),
+        HabitEntry(id="w3", habit_id="wk", user_id="u1", date="2026-12-04", value=1.0),
+        HabitEntry(id="w4", habit_id="wk", user_id="u1", date="2026-12-07", value=1.0),
+    ]
+    st_wk = compute_habit_stats(wk, today=wed)
+    assert st_wk["current_streak"] == 4
+    assert st_wk["best_streak"] == 4
+
+
+def test_cross_user_id_collision_and_oversized_note_sync(client: TestClient):
+    user_a = register_and_auth(client, email="user_a@example.com")
+    user_b = register_and_auth(client, email="user_b@example.com")
+    now = datetime.now(timezone.utc).isoformat()
+    today_iso = date.today().isoformat()
+
+    shared_payload = {
+        "habits": [
+            {
+                "id": "shared_backup_habit_1",
+                "name": "Shared Template" + ("!" * 150),  # > 120 chars
+                "description": "Desc " + ("x" * 300),  # > 280 chars
+                "icon": "emoji:🔥",
+                "color": "#FF6B4A",
+                "created_at": now,
+                "updated_at": now,
+            }
+        ],
+        "entries": [
+            {
+                "id": f"shared_backup_habit_1_{today_iso}",
+                "habit_id": "shared_backup_habit_1",
+                "date": today_iso,
+                "value": 1.0,
+                "note": "Long reflection: " + ("a" * 2400),  # > 2000 chars
+                "updated_at": now,
+            }
+        ],
+    }
+
+    r_a = client.post("/api/v1/sync", headers=user_a["headers"], json=shared_payload)
+    assert r_a.status_code == 200, r_a.text
+    assert len(r_a.json()["habits"]) == 1
+
+    # User B syncing the exact same imported IDs must NOT trigger a 500 PK collision or 422
+    r_b = client.post("/api/v1/sync", headers=user_b["headers"], json=shared_payload)
+    assert r_b.status_code == 200, r_b.text
+    b_habits = r_b.json()["habits"]
+    assert len(b_habits) == 1
+    assert b_habits[0]["id"] != "shared_backup_habit_1"
+    assert b_habits[0]["icon"] == "emoji:🔥"
+    assert len(b_habits[0]["entries"]) == 1
+    assert len(b_habits[0]["entries"][0]["note"]) == 2000

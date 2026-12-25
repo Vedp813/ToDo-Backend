@@ -61,7 +61,7 @@ class AuthResponse(BaseModel):
 class HabitEntryUpsert(BaseModel):
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     value: float = Field(ge=0.0)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class HabitEntryOut(BaseModel):
@@ -140,8 +140,15 @@ class SyncEntryPayload(BaseModel):
     habit_id: str
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     value: float = Field(ge=0.0)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=2000)
     updated_at: datetime
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def truncate_note(cls, v: str | None) -> str | None:
+        if isinstance(v, str) and len(v) > 2000:
+            return v[:2000]
+        return v
 
 
 class SyncHabitPayload(HabitBase):
@@ -149,6 +156,16 @@ class SyncHabitPayload(HabitBase):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def truncate_name(cls, v: str) -> str:
+        return v[:120] if isinstance(v, str) and len(v) > 120 else v
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def truncate_desc(cls, v: str) -> str:
+        return v[:280] if isinstance(v, str) and len(v) > 280 else v
 
 
 class SyncRequest(BaseModel):

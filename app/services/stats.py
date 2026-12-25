@@ -65,6 +65,13 @@ def is_day_completed(habit: Habit, entry: HabitEntry | None, day: date, today: d
     return entry.value >= habit.target_value
 
 
+def is_day_scheduled(habit: Habit, day: date) -> bool:
+    if habit.habit_mode == "quit" or habit.frequency_type != "specific_days":
+        return True
+    scheduled = set(parse_frequency_days(habit.frequency_days))
+    return day.isoweekday() in scheduled
+
+
 def compute_habit_stats(habit: Habit, today: date | None = None) -> dict:
     today = today or date.today()
     entry_map: dict[str, HabitEntry] = {e.date: e for e in habit.entries}
@@ -86,47 +93,130 @@ def compute_habit_stats(habit: Habit, today: date | None = None) -> dict:
     weekday_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     weekday_counts = {name: 0 for name in weekday_names}
 
-    # Calculate best streak & total across window
-    running = 0
+    is_quit = habit.habit_mode == "quit"
+    freq_type = habit.frequency_type
+
+    # Total completions & weekday breakdown across window
     cursor = earliest
     while cursor <= today:
         iso = cursor.isoformat()
-        completed = is_day_completed(habit, entry_map.get(iso), cursor, today)
-        if completed:
+        if is_day_completed(habit, entry_map.get(iso), cursor, today):
             total_completions += 1
             weekday_counts[weekday_names[cursor.weekday()]] += 1
-            running += 1
-            if running > best_streak:
-                best_streak = running
-        else:
-            running = 0
         cursor += timedelta(days=1)
 
-    # Current streak: if today isn't completed yet (build mode), allow continuing from yesterday
-    probe = today
-    if not is_day_completed(habit, entry_map.get(today.isoformat()), today, today):
-        if habit.habit_mode == "build":
-            probe = today - timedelta(days=1)
+    # Schedule-aware best_streak & current_streak (matches Flutter Habit model)
+    if not is_quit and freq_type == "weekly":
+        target = max(1, min(7, habit.frequency_target))
+        first_week_start = earliest - timedelta(days=earliest.weekday())
+        current_week_start = today - timedelta(days=today.weekday())
+
+        # Best streak across calendar weeks
+        running = 0
+        ws = first_week_start
+        while ws <= current_week_start:
+            raw_end = ws + timedelta(days=6)
+            we = min(raw_end, today)
+            eff_start = max(ws, earliest)
+            done = 0
+            c = eff_start
+            while c <= we:
+                if is_day_completed(habit, entry_map.get(c.isoformat()), c, today):
+                    done += 1
+                c += timedelta(days=1)
+            days_avail = (we - eff_start).days + 1
+            req = min(target, days_avail)
+            if ws == current_week_start:
+                best_streak = max(best_streak, running + done)
+            elif done >= req:
+                running += done
+                best_streak = max(best_streak, running)
+            else:
+                best_streak = max(best_streak, done)
+                running = 0
+            ws += timedelta(days=7)
+
+        # Current streak: current week completions + prior consecutive qualifying weeks
+        c = max(current_week_start, earliest)
+        while c <= today:
+            if is_day_completed(habit, entry_map.get(c.isoformat()), c, today):
+                current_streak += 1
+            c += timedelta(days=1)
+
+        ws = current_week_start - timedelta(days=7)
+        while ws + timedelta(days=6) >= earliest:
+            we = ws + timedelta(days=6)
+            eff_start = max(ws, earliest)
+            done = 0
+            c = eff_start
+            while c <= we:
+                if is_day_completed(habit, entry_map.get(c.isoformat()), c, today):
+                    done += 1
+                c += timedelta(days=1)
+            days_avail = (we - eff_start).days + 1
+            req = min(target, days_avail)
+            if done >= req:
+                current_streak += done
+                ws -= timedelta(days=7)
+            else:
+                break
+    else:
+        # Daily, specific_days, or quit habits
+        running = 0
+        cursor = earliest
+        while cursor <= today:
+            completed = is_day_completed(habit, entry_map.get(cursor.isoformat()), cursor, today)
+            if completed:
+                running += 1
+                if running > best_streak:
+                    best_streak = running
+            elif not is_quit and freq_type == "specific_days" and not is_day_scheduled(habit, cursor):
+                pass  # Unscheduled rest day does not break streak
+            else:
+                running = 0
+            cursor += timedelta(days=1)
+
+        if is_quit:
+            if is_day_completed(habit, entry_map.get(today.isoformat()), today, today):
+                probe = today
+                while probe >= earliest:
+                    if is_day_completed(habit, entry_map.get(probe.isoformat()), probe, today):
+                        current_streak += 1
+                        probe -= timedelta(days=1)
+                    else:
+                        break
         else:
             probe = today
+            if not is_day_completed(habit, entry_map.get(today.isoformat()), today, today):
+                probe = today - timedelta(days=1)
+            while probe >= earliest:
+                if is_day_completed(habit, entry_map.get(probe.isoformat()), probe, today):
+                    current_streak += 1
+                elif is_day_scheduled(habit, probe):
+                    break
+                probe -= timedelta(days=1)
 
-    while probe >= earliest:
-        if is_day_completed(habit, entry_map.get(probe.isoformat()), probe, today):
-            current_streak += 1
-            probe -= timedelta(days=1)
-        else:
-            break
-
-    # Last 30 days completion rate
+    # Last 30 days completion rate (schedule-aware)
     window_start = max(earliest, today - timedelta(days=29))
     window_days = max((today - window_start).days + 1, 1)
     window_done = 0
+    scheduled_days = 0
     c = window_start
     while c <= today:
         if is_day_completed(habit, entry_map.get(c.isoformat()), c, today):
             window_done += 1
+        if is_day_scheduled(habit, c):
+            scheduled_days += 1
         c += timedelta(days=1)
-    rate_30d = round((window_done / window_days) * 100.0, 1)
+
+    if not is_quit and freq_type == "specific_days":
+        denom = scheduled_days if scheduled_days > 0 else 1
+        rate_30d = round(min(100.0, (window_done / denom) * 100.0), 1)
+    elif not is_quit and freq_type == "weekly":
+        expected = (window_days / 7.0) * max(1, min(7, habit.frequency_target))
+        rate_30d = round(min(100.0, (window_done / expected) * 100.0), 1) if expected > 0 else 0.0
+    else:
+        rate_30d = round(min(100.0, (window_done / window_days) * 100.0), 1)
 
     # Last 8 weeks weekly completions
     weekly_completions: list[dict] = []
