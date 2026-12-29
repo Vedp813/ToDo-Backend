@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from ..deps import get_current_user, get_db
-from ..models import Habit, HabitEntry, User, new_uuid, utcnow
+from ..models import Habit, HabitEntry, User, allocate_sync_seq, new_uuid, utcnow
 from ..schemas import (
     HabitCreate,
     HabitEntryOut,
@@ -61,6 +61,7 @@ def create_habit(
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Habit ID already exists")
 
+    now = utcnow()
     habit = Habit(
         id=habit_id,
         user_id=current_user.id,
@@ -77,8 +78,15 @@ def create_habit(
         frequency_days=serialize_frequency_days(payload.frequency_days),
         category=payload.category.strip() or "General",
         reminder_time=payload.reminder_time,
+        quit_started_at=payload.quit_started_at or (now if payload.habit_mode == "quit" else None),
+        last_slip_at=payload.last_slip_at,
+        streak_shields=payload.streak_shields,
+        last_shield_milestone=payload.last_shield_milestone,
+        paused_until=payload.paused_until,
+        health_metric=payload.health_metric,
         sort_order=payload.sort_order,
         is_archived=payload.is_archived,
+        sync_seq=allocate_sync_seq(current_user),
     )
     db.add(habit)
     db.commit()
@@ -115,6 +123,7 @@ def update_habit(
         setattr(habit, field, value)
 
     habit.updated_at = utcnow()
+    habit.sync_seq = allocate_sync_seq(current_user)
     db.commit()
     db.refresh(habit)
     return habit_to_dict(habit)
@@ -130,6 +139,7 @@ def delete_habit(
     now = utcnow()
     habit.deleted_at = now
     habit.updated_at = now
+    habit.sync_seq = allocate_sync_seq(current_user)
     db.commit()
 
 
@@ -148,6 +158,7 @@ def reorder_habits(
         if hid in by_id:
             by_id[hid].sort_order = idx
             by_id[hid].updated_at = now
+            by_id[hid].sync_seq = allocate_sync_seq(current_user)
     db.commit()
     return {"status": "ok", "count": len(payload.ordered_ids)}
 
@@ -173,16 +184,25 @@ def upsert_entry(
             user_id=current_user.id,
             date=payload.date,
             value=payload.value,
+            entry_kind=payload.entry_kind,
+            trigger_tag=payload.trigger_tag,
             note=payload.note,
+            deleted_at=None,
             updated_at=now,
+            sync_seq=allocate_sync_seq(current_user),
         )
         db.add(entry)
     else:
         entry.value = payload.value
+        entry.entry_kind = payload.entry_kind
+        entry.trigger_tag = payload.trigger_tag
         entry.note = payload.note
+        entry.deleted_at = None
         entry.updated_at = now
+        entry.sync_seq = allocate_sync_seq(current_user)
 
     habit.updated_at = now
+    habit.sync_seq = allocate_sync_seq(current_user)
     db.commit()
     db.refresh(entry)
     return HabitEntryOut.model_validate(entry)
